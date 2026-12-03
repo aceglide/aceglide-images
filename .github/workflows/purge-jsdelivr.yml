@@ -1,0 +1,47 @@
+# Goes in aceglide/aceglide-images at .github/workflows/purge-jsdelivr.yml
+# On every push to main that changes an image, purge those files on jsDelivr,
+# then check the CDN serves the new bytes (md5 match). Works for pushes from the
+# image-publisher and for uploads Ace makes on the GitHub website.
+name: Purge jsDelivr on image change
+
+on:
+  push:
+    branches: [main]
+    paths: ['**.png', '**.jpg', '**.jpeg', '**.webp']
+
+jobs:
+  purge:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: List changed images
+        id: files
+        run: |
+          git diff --name-only --diff-filter=AM "${{ github.event.before }}" "${{ github.sha }}" \
+            | grep -Ei '\.(png|jpe?g|webp)$' > changed.txt || true
+          echo "count=$(wc -l < changed.txt)" >> "$GITHUB_OUTPUT"
+          cat changed.txt
+
+      - name: Purge and verify
+        if: steps.files.outputs.count != '0'
+        run: |
+          base="https://cdn.jsdelivr.net/gh/${{ github.repository }}@main"
+          fail=0
+          while read -r f; do
+            curl -fsS "https://purge.jsdelivr.net/gh/${{ github.repository }}@main/$f" > /dev/null || echo "purge request failed: $f"
+          done < changed.txt
+          sleep 20
+          while read -r f; do
+            want=$(md5sum "$f" | cut -d' ' -f1)
+            got=""
+            for i in 1 2 3 4 5 6; do
+              got=$(curl -fsS "$base/$f" | md5sum | cut -d' ' -f1)
+              [ "$got" = "$want" ] && break
+              sleep 20
+            done
+            if [ "$got" = "$want" ]; then echo "OK   $f"; else echo "STALE $f"; fail=1; fi
+          done < changed.txt
+          exit $fail
